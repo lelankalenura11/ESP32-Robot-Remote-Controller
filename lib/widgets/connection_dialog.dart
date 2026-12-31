@@ -254,7 +254,7 @@ class _ConnectionDialogState extends State<ConnectionDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          'Join the car access point (TaskMaster_Remote) or the same network, '
+          'Join the car access point (ESP32_Robot_Remote) or the same network, '
           'then enter its address for the /ws WebSocket.',
           style: TextStyle(
             fontSize: 13,

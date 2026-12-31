@@ -34,7 +34,7 @@ const int SPEED_MEDIUM = 175; // Level 2: MEDIUM
 const int SPEED_HIGH   = 255; // Level 3: HIGH (100% Direct Full Power)
 
 // Wi-Fi Access Point Credentials
-const char* AP_SSID = "TaskMaster_Remote";
+const char* AP_SSID = "ESP32_Robot_Remote";
 const char* AP_PASS = "12345678";
 
 // Arduino-ESP32 3.x/4.x, classic ESP32. Check polarity and pulse calibration

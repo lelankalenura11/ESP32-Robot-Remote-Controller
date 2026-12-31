@@ -108,7 +108,7 @@ class _ControllerScreenState extends State<ControllerScreen>
                 if (c.maxWidth >= (compact ? 800 : 970)) ...[
                   const SizedBox(width: 7),
                   Text(
-                    'Task Master',
+                    'Remote Controller',
                     style: TextStyle(
                       fontSize: compact ? 19 : 25,
                       fontWeight: FontWeight.w900,

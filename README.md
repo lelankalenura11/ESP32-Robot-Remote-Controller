@@ -1,11 +1,11 @@
-# TaskMaster — ESP32 Robotic Forklift & Arm Remote Controller
+# ESP32 Robot Remote Controller
 
 A full-stack robotics control system pairing a **landscape Flutter controller HUD** with **custom ESP32 C++ WebSocket firmware** for a dual-motor wheeled robot equipped with a front forklift wedge and a 3-DOF servo arm.
 
-![TaskMaster Controller HUD](ControllerPreview.png)
+![ESP32 Robot Remote Controller HUD](ControllerPreview.png)
 
 <p align="center">
-  <img src="assets/task_master.jpg" alt="TaskMaster Robot Hardware Illustration" width="460" />
+  <img src="assets/robot_car.jpg" alt="ESP32 Robot Hardware Illustration" width="460" />
 </p>
 
 ## Architecture & Features
@@ -20,7 +20,7 @@ A full-stack robotics control system pairing a **landscape Flutter controller HU
 - **Backward compatibility:** Supports `CAP:RC100` (`0.01°` + curved drive), `RC10` (`0.1°`), and `LEGACY` (whole-degree, single-direction drive) firmware profiles.
 
 ### ESP32 Firmware (`firmware/`)
-- **Standalone Soft-AP & Async WebSocket:** Hosts the `TaskMaster_Remote` Wi-Fi access point (`192.168.4.1`, endpoint `ws://192.168.4.1:80/ws`) with zero cloud or router dependency.
+- **Standalone Soft-AP & Async WebSocket:** Hosts the `ESP32_Robot_Remote` Wi-Fi access point (`192.168.4.1`, endpoint `ws://192.168.4.1:80/ws`) with zero cloud or router dependency.
 - **Single-controller ownership lock:** Prevents conflicting commands from multiple simultaneous clients.
 - **Non-conflicting PWM:** Drives the L298N motor driver alongside 4 servos using `18-bit` `50 Hz` LEDC channels directly on classic ESP32.
 - **Motion engine (`Motion.h`):** Rate- and acceleration-limited servo interpolation, `HOLD`, and staggered `CENTER` homing sequences.
@@ -30,16 +30,16 @@ A full-stack robotics control system pairing a **landscape Flutter controller HU
 ## Project Structure
 
 ```text
-TaskMaster-ESP32-Remote/
+ESP32-Robot-Remote-Controller/
 ├── assets/
-│   └── task_master.jpg               # Robot hardware illustration
+│   └── robot_car.jpg                 # Robot hardware illustration
 ├── firmware/
-│   ├── TaskMaster/                   # Modular ESP32 Arduino sketch
-│   │   ├── TaskMaster.ino
+│   ├── RobotController/              # Modular ESP32 Arduino sketch
+│   │   ├── RobotController.ino
 │   │   ├── Motion.h
 │   │   └── ControllerPage.h
-│   ├── TaskMasterFull/               # Single-file standalone ESP32 sketch
-│   │   └── TaskMasterFull.ino
+│   ├── RobotControllerFull/          # Single-file standalone ESP32 sketch
+│   │   └── RobotControllerFull.ino
 │   └── motion_test.cpp               # Desktop C++ motion engine tests
 ├── lib/
 │   ├── models/                       # Protocol commands & servo motion limits
@@ -55,7 +55,7 @@ TaskMaster-ESP32-Remote/
 
 ## Hardware Pinout & Actuator Limits
 
-Pin assignments and defaults match `firmware/TaskMaster/TaskMaster.ino` (classic ESP32):
+Pin assignments and defaults match `firmware/RobotController/RobotController.ino` (classic ESP32):
 
 ### L298N Dual Motor Driver
 
@@ -102,10 +102,10 @@ flutter run -d windows     # Desktop simulation testing
 flutter test               # Run unit, WebSocket & widget tests
 ```
 
-To connect to hardware: join the `TaskMaster_Remote` Wi-Fi network, tap **Simulation**, switch to **Wi-Fi**, and connect to `192.168.4.1:80`.
+To connect to hardware: join the `ESP32_Robot_Remote` Wi-Fi network, tap **Simulation**, switch to **Wi-Fi**, and connect to `192.168.4.1:80`.
 
 ### 2. ESP32 Firmware
-Open either the standalone `firmware/TaskMasterFull/TaskMasterFull.ino` or the modular `firmware/TaskMaster/TaskMaster.ino` (with `Motion.h` and `ControllerPage.h` alongside it) in Arduino IDE targeting a classic **ESP32**:
+Open either the standalone `firmware/RobotControllerFull/RobotControllerFull.ino` or the modular `firmware/RobotController/RobotController.ino` (with `Motion.h` and `ControllerPage.h` alongside it) in Arduino IDE targeting a classic **ESP32**:
 - **Board package:** Arduino-ESP32 `3.x` / `4.x`
 - **Libraries:** `ESP32Async/AsyncTCP` `3.6.1`, `ESP32Async/ESPAsyncWebServer` `3.12.1`
 - Customize `AP_SSID` and `AP_PASS` in the sketch before flashing.

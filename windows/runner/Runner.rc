@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.esp32" "\0"
-            VALUE "FileDescription", "Task Master" "\0"
+            VALUE "FileDescription", "ESP32 Robot Remote Controller" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "remote_robot_controller" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.esp32. All rights reserved." "\0"
             VALUE "OriginalFilename", "remote_robot_controller.exe" "\0"
-            VALUE "ProductName", "Task Master" "\0"
+            VALUE "ProductName", "Remote Controller" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

@@ -1,11 +1,377 @@
-#pragma once
+// ESP32 Robot Remote Controller - standalone firmware for classic ESP32. See README.md before powering actuators.
+#include <Arduino.h>
+#include <WiFi.h>
+#include <AsyncTCP.h>
+#include <ESPAsyncWebServer.h>
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+// Wedge, shoulder, elbow, gripper. These angles are commands, not sensor data.
+constexpr int homeAngle[4] = {90,45,45,45};
+constexpr int maximum[4] = {180,90,90,90};
+constexpr float rate[4] = {90,60,80,90};
+constexpr float accel[4] = {630,260,380,450}; // degrees/s^2
+constexpr int windowFrames[4] = {1,4,3,2};
+constexpr int startGapFrames = 3; // 60 ms between new arm starts
+constexpr int innerWheelPercent = 25;
+constexpr uint32_t driveExpiryMs = 600;
+
+struct Motion {
+  float position[4], goal[4];
+  Motion(){
+    for(int i=0;i<4;i++)position[i]=goal[i]=homeAngle[i];
+    hold();
+  }
+  float velocity[4] = {};
+  float reference[4], history[4][3];
+  bool moving[4] = {};
+  int startGap=0;
+  int level=3;
+  char drive='S', turn='S';
+
+  // Signed duty for the left (A) or right (B) wheel. Positive is forward.
+  int wheel(bool left,int duty)const{
+    if(drive=='S')return 0;
+    if(drive=='L'||drive=='R')return (left==(drive=='L'))?-duty:duty;
+    const bool inside=turn==(left?'L':'R');
+    const int magnitude=inside?duty*innerWheelPercent/100:duty;
+    return drive=='B'?-magnitude:magnitude;
+  }
+  uint32_t lastDrive=0;
+  bool centering=false;
+
+  void hold(){
+    centering=false;
+    startGap=0;
+    for(int i=0;i<4;i++){
+      goal[i]=reference[i]=position[i];
+      for(float &sample:history[i])sample=position[i];
+      moving[i]=false;
+      velocity[i]=0;
+    }
+  }
+
+  bool command(const char* msg, uint32_t now){
+    if(!strcmp(msg,"HOLD")){
+      drive=turn='S';
+      hold();
+      return true;
+    }
+    if(!strcmp(msg,"CENTER")){
+      drive=turn='S';
+      hold();
+      centering=true;
+      for(int i=0;i<4;i++)goal[i]=homeAngle[i];
+      return true;
+    }
+    const size_t n=strlen(msg);
+    if(n==4 && msg[0]=='D' && msg[1]==':' && strchr("FB",msg[2]) && strchr("LR",msg[3])){
+      if(centering)return false;
+      drive=msg[2];
+      turn=msg[3];
+      lastDrive=now;
+      return true;
+    }
+    if(n==3 && msg[1]==':'){
+      if(msg[0]=='D' && strchr("FBLRS",msg[2])){
+        if(centering && msg[2]!='S')return false;
+        drive=msg[2];
+        turn='S';
+        lastDrive=now;
+        return true;
+      }
+      if(msg[0]=='L' && msg[2]>='1' && msg[2]<='3'){
+        level=msg[2]-'0';
+        return true;
+      }
+    }
+    if(n<4 || n>9 || msg[0]!='S' || msg[1]<'0' || msg[1]>'3' || msg[2]!=':' || centering)return false;
+    const int i=msg[1]-'0';
+    // Parse whole, tenth or hundredth degree targets without accepting
+    // malformed decimals or silently clamping a command beyond travel.
+    size_t j=3;
+    int whole=0, fraction=0;
+    while(j<n && msg[j]>='0' && msg[j]<='9'){
+      if(j>=6)return false;
+      whole=whole*10+msg[j++]-'0';
+    }
+    if(j==3)return false;
+    if(j<n){
+      if(msg[j++]!='.' || j==n || n-j>2)return false;
+      int place=10;
+      while(j<n){
+        if(msg[j]<'0'||msg[j]>'9')return false;
+        fraction+=(msg[j++]-'0')*place;
+        place=1;
+      }
+    }
+    const int hundredths=whole*100+fraction;
+    if(hundredths>maximum[i]*100)return false;
+    goal[i]=hundredths/100.f;
+    // Flush queued samples when a new target is behind the ramp. Do not
+    // continue the previous motion for several frames after a reversal.
+    if(i && moving[i] && (goal[i]-reference[i])*(reference[i]-position[i])<0){
+      reference[i]=position[i];
+      velocity[i]=0;
+      for(float &sample:history[i])sample=position[i];
+    }
+    return true;
+  }
+
+  // A speed-limited ramp with discrete braking distance. Average successive
+  // positions to soften acceleration changes without restarting on slider input.
+  void stepArm(int i){
+    constexpr float dt=.02f;
+    const float error=goal[i]-reference[i];
+    const float a=centering?180.f:accel[i];
+    const float cap=centering?(i==1?36.f:45.f):rate[i];
+    const float dv=a*dt;
+    const float brake=sqrtf(2*a*fabsf(error)+.25f*dv*dv)-.5f*dv;
+    const float target=copysignf(fminf(cap,brake),error);
+    velocity[i]+=fmaxf(-dv,fminf(dv,target-velocity[i]));
+    // Discard forward momentum on reversal. Never run the ramp past a limit.
+    if(velocity[i]*error<=0)velocity[i]=0;
+    const float step=velocity[i]*dt;
+    if(fabsf(error)<=fmaxf(.001f,fabsf(step))){
+      reference[i]=goal[i];
+      velocity[i]=0;
+    }else reference[i]+=step;
+
+    float sum=reference[i];
+    bool settled=reference[i]==goal[i];
+    for(int j=windowFrames[i]-2;j>=0;--j){
+      sum+=history[i][j];
+      settled=settled && history[i][j]==goal[i];
+      history[i][j]=j?history[i][j-1]:reference[i];
+    }
+    position[i]=settled?goal[i]:sum/windowFrames[i];
+    moving[i]=!settled;
+  }
+
+  // Fixed 20 ms step. Never skip directly to the goal after a delayed frame.
+  void tick(uint32_t now){
+    if(now-lastDrive>=driveExpiryMs)drive=turn='S';
+    if(startGap>0)--startGap;
+    bool pending=false;
+    for(int i=0;i<4;i++){
+      const float error=goal[i]-position[i];
+      if(error==0 && !moving[i])continue;
+      pending=true;
+      if(i!=0){
+        if(!moving[i]){
+          if(startGap)continue;
+          startGap=startGapFrames;
+        }
+        stepArm(i);
+        if(centering)break;
+        continue;
+      }
+      // Original wedge controller.
+      const float cap=centering?(i==1?36.f:45.f):rate[i];
+      // Critically damped tracking smooths incoming targets.
+      const float omega=centering?14.f:(i==1 ? 18.f : 22.f);
+      const float slew=centering?225.f:accel[i];
+      const float change=omega*omega*error-2*omega*velocity[i];
+      velocity[i]+=0.02f*fmaxf(-slew,fminf(slew,change));
+      velocity[i]=fmaxf(-cap,fminf(cap,velocity[i]));
+      if(velocity[i]*error<0)velocity[i]=0;
+      const float step=velocity[i]*.02f;
+      // Center has integer endpoints. Avoid spending extra frames settling
+      // below its original threshold on each of the four sequential axes.
+      const float tolerance=centering?.02f:.003f;
+      if(fabsf(error)<=fmaxf(tolerance,fabsf(step))){
+        position[i]=goal[i];
+        velocity[i]=0;
+      }else position[i]+=step;
+      if(centering)break;
+    }
+    if(!pending)centering=false;
+  }
+};
+extern const char index_html[] PROGMEM;
+
+// =========================================================================
+// 1. PIN CONFIGURATION (Edit pin numbers here if hardware wiring changes)
+// =========================================================================
+
+// L298N Motor Driver Pins
+const int PIN_ENA = 25;   // Motor A Speed (PWM)
+const int PIN_IN1 = 27;   // Motor A Direction 1
+const int PIN_IN2 = 26;   // Motor A Direction 2
+
+const int PIN_IN3 = 12;   // Motor B Direction 1
+const int PIN_IN4 = 14;   // Motor B Direction 2
+const int PIN_ENB = 13;   // Motor B Speed (PWM)
+
+// Servo Motor Pins (4 Servos)
+const int PIN_SERVO_WEDGE    = 4;  // Front Forklift / Wedge
+const int PIN_SERVO_SHOULDER = 5;   // Robotic Arm - Shoulder
+const int PIN_SERVO_ELBOW    = 18;  // Robotic Arm - Elbow
+const int PIN_SERVO_GRIPPER  = 19;  // Robotic Arm - Gripper
+
+// =========================================================================
+// 2. SPEED LEVELS, SERVO LIMITS & Wi-Fi SETTINGS
+// =========================================================================
+
+// 3-Step Motor Speed Values (0 - 255)
+const int SPEED_LOW    = 115; // Level 1: LOW
+const int SPEED_MEDIUM = 175; // Level 2: MEDIUM
+const int SPEED_HIGH   = 255; // Level 3: HIGH (100% Direct Full Power)
+
+// Wi-Fi Access Point Credentials
+const char* AP_SSID = "ESP32_Robot_Remote";
+const char* AP_PASS = "12345678";
+
+// Arduino-ESP32 3.x/4.x, classic ESP32. Check polarity and pulse calibration
+// with horns disconnected before installing this reconstructed sketch.
+const uint8_t pins[]={PIN_SERVO_WEDGE,PIN_SERVO_SHOULDER,PIN_SERVO_ELBOW,PIN_SERVO_GRIPPER};
+const int duty[]={0,SPEED_LOW,SPEED_MEDIUM,SPEED_HIGH};
+const int lowUs[]={544,544,544,544}, highUs[]={2400,2400,2400,2400};
+AsyncWebServer server(80);
+AsyncWebSocket ws("/ws");
+SemaphoreHandle_t lockState;
+Motion motion;
+uint32_t owner=0;
+bool claimed=false, running=false;
+
+constexpr uint8_t servoBits=18;
+constexpr uint32_t servoHz=50;
+
+void outputServo(int i){
+  float pulse=lowUs[i]+(highUs[i]-lowUs[i])*motion.position[i]/180.f;
+  ledcWrite(pins[i],lroundf(pulse*(1UL<<servoBits)*servoHz/1000000.f));
+}
+
+void outputWheel(int enable,int in1,int in2,int previous,int next){
+  if(previous==next)return;
+  if((next>0)!=(previous>0)||(next<0)!=(previous<0)){
+    ledcWrite(enable,0);
+    digitalWrite(in1,next>0);
+    digitalWrite(in2,next<0);
+  }
+  ledcWrite(enable,abs(next));
+}
+
+void outputDrive(){
+  static int oldA=0,oldB=0;
+  const int a=motion.wheel(true,duty[motion.level]);
+  const int b=motion.wheel(false,duty[motion.level]);
+  outputWheel(PIN_ENA,PIN_IN1,PIN_IN2,oldA,a);
+  outputWheel(PIN_ENB,PIN_IN3,PIN_IN4,oldB,b);
+  oldA=a;
+  oldB=b;
+}
+
+String snapshot(){
+  String result=String("SYNC:")+motion.level;
+  for(int i=0;i<4;i++){
+    int value=lroundf(motion.position[i]*100.f);
+    result+=","+String(value/100);
+    if(value%100){
+      result+=".";
+      if(value%100<10)result+="0";
+      result+=String(value%100);
+    }
+  }
+  return result;
+}
+
+void onSocket(AsyncWebSocket*,AsyncWebSocketClient* client,AwsEventType event,void* arg,uint8_t* data,size_t len){
+  String reply;
+  bool reject=false;
+  xSemaphoreTake(lockState,portMAX_DELAY);
+  if(event==WS_EVT_CONNECT){
+    if(claimed)reject=true;
+    else{
+      claimed=true;
+      owner=client->id();
+      reply=snapshot();
+    }
+  }else if(claimed && client->id()==owner){
+    if(event==WS_EVT_DISCONNECT || event==WS_EVT_ERROR){
+      motion.command("HOLD",millis());
+      claimed=false;
+    }else if(event==WS_EVT_DATA){
+      AwsFrameInfo* frame=static_cast<AwsFrameInfo*>(arg);
+      if(frame->final && !frame->index && frame->len==len && frame->opcode==WS_TEXT &&
+          len>0 && len<=9 && !memchr(data,0,len)){
+        char msg[10]={};
+        memcpy(msg,data,len);
+        if(motion.command(msg,millis()) && !strcmp(msg,"HOLD"))reply=snapshot();
+      }
+    }
+  }
+  xSemaphoreGive(lockState);
+  if(reject)client->close();
+  else if(reply.length()){
+    if(event==WS_EVT_CONNECT){client->text("CAP:HOLD");client->text("CAP:RC10");client->text("CAP:RC100");}
+    client->text(reply);
+  }
+}
+
+void setup(){
+  Serial.begin(115200);
+  lockState=xSemaphoreCreateMutex();
+  const int motorPins[]={PIN_IN1,PIN_IN2,PIN_IN3,PIN_IN4,PIN_ENA,PIN_ENB};
+  for(int pin:motorPins){
+    pinMode(pin,OUTPUT);
+    digitalWrite(pin,LOW);
+  }
+  // Channels 0..3 share servo timers. The two motor channels use other timers.
+  if(!lockState || !ledcAttachChannel(PIN_ENA,500,8,4) ||
+      !ledcAttachChannel(PIN_ENB,500,8,6))return;
+  outputDrive();
+  for(int i=0;i<4;i++){
+    // Space the first arm pulses while drive outputs are still off.
+    // The first target is open-loop, so support the arm before power-up.
+    if(i>=2)delay(120);
+    if(!ledcAttachChannel(pins[i],servoHz,servoBits,i))return;
+    outputServo(i);
+  }
+  WiFi.mode(WIFI_AP);
+  if(!WiFi.softAP(AP_SSID,AP_PASS))return;
+  ws.onEvent(onSocket);
+  server.addHandler(&ws);
+  server.on("/",HTTP_GET,[](AsyncWebServerRequest* request){
+    request->send(200,"text/html",index_html);
+  });
+  server.begin();
+  running=true;
+}
+
+void loop(){
+  static uint32_t lastTick=0,lastCleanup=0;
+  if(!running){delay(100);return;}
+  uint32_t now=millis();
+  if(now-lastTick>=20){
+    lastTick=now;
+    String reply;
+    uint32_t recipient=0;
+    xSemaphoreTake(lockState,portMAX_DELAY);
+    bool centering=motion.centering;
+    motion.tick(millis());
+    outputDrive();
+    for(int i=0;i<4;i++)outputServo(i);
+    if(centering && !motion.centering && claimed){
+      reply=snapshot();
+      recipient=owner;
+    }
+    xSemaphoreGive(lockState);
+    if(reply.length())ws.text(recipient,reply);
+  }
+  if(now-lastCleanup>=500){lastCleanup=now;ws.cleanupClients();}
+  delay(1);
+}
+
+// Embedded web controller
 const char index_html[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>TASK MASTER | Robot Controller</title>
+  <title>Remote Controller | ESP32 Robot</title>
   <style>
     :root {
       --bg: #080c14;
@@ -397,7 +763,7 @@ const char index_html[] PROGMEM = R"rawliteral(
   <!-- Header -->
   <div class="header">
     <div class="brand">
-      <h1>TASK MASTER</h1>
+      <h1>REMOTE CONTROLLER</h1>
       <span>CONSOLE</span>
     </div>
     <div class="header-actions">
@@ -671,9 +1037,3 @@ const char index_html[] PROGMEM = R"rawliteral(
 </body>
 </html>
 )rawliteral";
-
-
-
-
-
-

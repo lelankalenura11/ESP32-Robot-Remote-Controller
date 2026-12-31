@@ -30,7 +30,7 @@ class RemoteRobotControllerApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => RobotControllerProvider()),
       ],
       child: MaterialApp(
-        title: 'Task Master - ESP32 Remote',
+        title: 'ESP32 Robot Remote Controller',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.theme,
         builder: (context, child) {

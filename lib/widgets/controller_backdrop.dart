@@ -9,7 +9,7 @@ class ControllerBackdrop extends StatelessWidget {
   final double artHeight;
   @override
   Widget build(BuildContext context) {
-    const asset = 'assets/task_master.jpg';
+    const asset = 'assets/robot_car.jpg';
     return ExcludeSemantics(
       child: RepaintBoundary(
         child: ClipRect(
